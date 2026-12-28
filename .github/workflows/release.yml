@@ -1,0 +1,86 @@
+name: Build & Release iOS 16 Rootless
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Installer les outils Linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl git perl python3 make dpkg-dev fakeroot \
+            libssl-dev libz-dev lzma xz-utils unzip zip clang lld rsync ca-certificates
+
+      - name: Décompresser automatiquement le .zip
+        run: |
+          rm -rf build_src
+          mkdir -p build_src
+          unzip -o "ios16-rootless-tweaks.zip" -d build_src
+
+      - name: Installer Theos + toolchain Linux + SDK iOS 16.5
+        env:
+          THEOS: ${{ github.workspace }}/.theos
+          CI: "true"
+        run: |
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+          echo "$THEOS/bin" >> "$GITHUB_PATH"
+
+          git clone --recursive --depth=1 https://github.com/theos/theos.git "$THEOS"
+
+          mkdir -p "$THEOS/toolchain" "$THEOS/sdks"
+          curl -fsSL "https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz" \
+            -o /tmp/toolchain.tar.xz
+          tar -xJf /tmp/toolchain.tar.xz -C "$THEOS/toolchain"
+          rm -f /tmp/toolchain.tar.xz
+
+          if [ ! -x "$THEOS/toolchain/linux/iphone/bin/clang" ] && [ -x "$THEOS/toolchain/bin/clang" ]; then
+            mkdir -p "$THEOS/toolchain/linux/iphone"
+            mv "$THEOS/toolchain/bin" "$THEOS/toolchain/lib" "$THEOS/toolchain/include" "$THEOS/toolchain/share" "$THEOS/toolchain/linux/iphone/" 2>/dev/null || true
+          fi
+
+          curl -fsSL "https://github.com/theos/sdks/releases/latest/download/iPhoneOS16.5.sdk.tar.xz" \
+            -o /tmp/sdk.tar.xz || {
+              git clone --depth=1 https://github.com/theos/sdks.git /tmp/theos-sdks
+              cp -r /tmp/theos-sdks/iPhoneOS16.5.sdk "$THEOS/sdks/"
+              rm -rf /tmp/theos-sdks
+            }
+          if [ -f /tmp/sdk.tar.xz ]; then
+            tar -xf /tmp/sdk.tar.xz -C "$THEOS/sdks"
+            rm -f /tmp/sdk.tar.xz
+          fi
+
+          if ! command -v ldid >/dev/null 2>&1; then
+            curl -fsSL "https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64" \
+              -o "$THEOS/bin/ldid"
+            chmod +x "$THEOS/bin/ldid"
+          fi
+
+      - name: Compiler ColorBadges 2 et ColorBanners 2.1 (rootless)
+        run: |
+          cd build_src
+          chmod +x scripts/build_linux.sh
+          ./scripts/build_linux.sh
+
+      - name: Publier dans Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.1.0-rootless
+          name: ColorBadges 2 & ColorBanners 2.1 (iOS 16 Rootless)
+          generate_release_notes: true
+          make_latest: "true"
+          files: |
+            build_src/out/*.deb
+            build_src/out/*.zip
